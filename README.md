@@ -1,0 +1,202 @@
+# Batik Demand Forecasting API
+
+FastAPI ML service that forecasts monthly batik motif demand for the next three months using an ensemble of five Keras LSTM models. Dependencies and the virtual environment are managed with `uv`, and the service is deployed to Modal.
+
+![Python](https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-ready-009688?logo=fastapi&logoColor=white)
+![TensorFlow](https://img.shields.io/badge/TensorFlow-CPU-FF6F00?logo=tensorflow&logoColor=white)
+![Modal](https://img.shields.io/badge/deploy-Modal-7FEE64)
+![uv](https://img.shields.io/badge/managed%20with-uv-6E56CF)
+![Ruff](https://img.shields.io/badge/lint-ruff-D7FF64?logo=ruff&logoColor=000000)
+
+## Features
+
+- Monthly demand forecast for the next 3 months for a single batik motif
+- Supported motifs: `Melati`, `Ondel`, `Sasiko`, `Truntum`
+- Ensemble of 5 LSTM models (one per training seed) with lower and upper prediction bounds
+- History (last 6 monthly quantities) supplied per request, so no database is required
+- Models preloaded at application startup and injected through FastAPI dependency injection
+- Request validation with clear `422` responses for invalid payloads
+
+## Tech Stack
+
+- Python 3.12
+- FastAPI
+- TensorFlow-CPU / Keras
+- NumPy
+- pydantic-settings
+- uv
+- Modal (deployment)
+- pytest / ruff (development)
+
+## Project Structure
+
+```text
+app/
+  api/
+    api.py                 # Single router registration point
+    deps.py                # Lazy model/service singletons and startup preload
+    routers/
+      batik_demand.py      # Prediction route
+      health.py            # Health check route
+  core/
+    config.py              # pydantic-settings configuration
+    logging.py             # Logging setup
+  ml/
+    artifacts/             # Committed model artifacts (.keras, metadata)
+    batik_demand_model.py  # Model loading, feature building, forecasting
+  schemas/
+    batik_demand_requests.py
+    batik_demand_responses.py
+    health.py
+  services/
+    batik_demand_service.py
+    prediction_formatters.py
+  main.py                  # FastAPI app factory, CORS, lifespan
+tests/
+  test_batik_demand.py
+  test_health.py
+modal_app.py               # Modal deployment definition
+pyproject.toml
+uv.lock
+```
+
+`app/api/api.py` is the only place where routers are registered; `main.py` includes it once. Model artifacts in `app/ml/artifacts/` are committed binaries and loaded from `settings.ml_artifacts_dir`.
+
+## Quick Start
+
+Requirements: Python 3.12+ and `uv`.
+
+```bash
+uv sync
+uv run uvicorn app.main:app --reload
+```
+
+Open:
+
+- `http://127.0.0.1:8000/docs`
+- `http://127.0.0.1:8000/health`
+
+## Configuration
+
+Settings live in `app/core/config.py` and can be overridden with environment variables prefixed with `APP_`, either in a local `.env` file or through the deployment platform. See `.env.example` for the reference file.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `APP_APP_NAME` | `Batik Demand Forecasting API` | API title shown in docs |
+| `APP_APP_DESCRIPTION` | `API for batik motif demand forecasting` | API description shown in docs |
+| `APP_ENVIRONMENT` | `local` | One of `local`, `test`, `production` |
+| `APP_DEBUG` | `false` | FastAPI debug mode |
+| `APP_LOG_LEVEL` | `info` | One of `debug`, `info`, `warning`, `error`, `critical` |
+| `APP_API_V1_PREFIX` | `/api/v1` | Prefix for versioned routes |
+| `APP_ML_ARTIFACTS_DIR` | `app/ml/artifacts` | Directory containing model artifacts |
+| `APP_CORS_ORIGINS` | localhost/127.0.0.1 origins for ports 3000 and 5173 | JSON list of allowed CORS origins |
+
+Example `.env`:
+
+```env
+APP_ENVIRONMENT=local
+APP_DEBUG=false
+APP_LOG_LEVEL=info
+```
+
+## API
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `POST` | `/api/v1/predict` | Predict demand for the next 3 months for one motif |
+| `GET` | `/health` | Health check (`{"status": "ok"}`); outside `/api/v1` |
+| `GET` | `/` | Redirects to `/docs` |
+| `GET` | `/docs`, `/redoc`, `/openapi.json` | Built-in FastAPI documentation |
+
+### `POST /api/v1/predict`
+
+Request body:
+
+```json
+{
+  "motif_name": "Melati",
+  "last_quantities": [100, 102, 101, 99, 103, 100],
+  "last_month": "2026-11"
+}
+```
+
+- `motif_name`: one of `Melati`, `Ondel`, `Sasiko`, `Truntum`
+- `last_quantities`: exactly 6 consecutive monthly order quantities (oldest to newest), each `>= 0`
+- `last_month`: month of the last entry in `YYYY-MM` format; forecasts must fall within the supported calendar range
+
+Response:
+
+```json
+{
+  "motif_name": "Melati",
+  "last_month": "2026-11",
+  "predictions": [
+    {
+      "month": "2026-12",
+      "forecast": 75,
+      "lower_bound": 62,
+      "upper_bound": 87
+    },
+    {
+      "month": "2027-01",
+      "forecast": 74,
+      "lower_bound": 63,
+      "upper_bound": 85
+    },
+    {
+      "month": "2027-02",
+      "forecast": 121,
+      "lower_bound": 111,
+      "upper_bound": 131
+    }
+  ]
+}
+```
+
+## How It Works
+
+1. The 6 submitted quantities are scaled using the scaler stored in `model_metadata.json`.
+2. A `(6, 11)` window is built for every step: scaled demand, 6 calendar features (`month_sin`, `month_cos`, `ramadan_days`, `is_eid_month`, `months_to_eid`, `is_batik_day_month`), and 4 motif one-hot columns.
+3. Each of the 5 seed models forecasts recursively for 3 months; the 5 predictions are averaged per month.
+4. Forecasts are unscaled, expanded with the per-motif/per-horizon error margin into `lower_bound` and `upper_bound`, floored at `0`, and rounded to integers.
+
+## Development
+
+```bash
+uv run ruff check .
+uv run pytest -q
+```
+
+Run a single test file:
+
+```bash
+uv run pytest tests/test_batik_demand.py -q
+```
+
+## Deploy to Modal
+
+One-time authentication:
+
+```bash
+uvx modal setup
+```
+
+Deploy:
+
+```bash
+uvx modal deploy modal_app.py
+```
+
+`modal_app.py` builds the container image from `pyproject.toml` and `uv.lock` via `uv_sync()`, mounts `app/`, and serves the FastAPI app with `@modal.asgi_app()` (`memory=2048`, `max_inputs=20`, scale-to-zero with `scaledown_window=300`).
+
+After deploying, use the Web Function URL printed by the CLI (it ends with `.modal.run`), not the dashboard link. The first request after the container has scaled down triggers a cold start because TensorFlow and the 5 models are loaded at startup; call `GET /health` once to warm the container before a demo.
+
+For a deployed frontend, set `APP_CORS_ORIGINS` as a JSON list in the `env` parameter of `@app.function` in `modal_app.py`, for example:
+
+```python
+env={
+    "APP_ENVIRONMENT": "production",
+    "APP_CORS_ORIGINS": '["https://your-frontend.vercel.app"]',
+}
+```
