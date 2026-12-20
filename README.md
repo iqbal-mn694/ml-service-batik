@@ -197,6 +197,19 @@ Same data, same split, same metrics. Forecasts are made recursively for 1–3 mo
 - **Training:** Adam (learning rate 0.01), MSE loss, batch size 16, up to 300 epochs with early stopping (patience 30, best weights restored). The final models are retrained on all 60 months with the best epoch count of each seed; the service averages the 5 seed models.
 - **Range:** `lower_bound` and `upper_bound` use the 80th percentile of the absolute error per motif and horizon on the validation and test months. It is a rough range, not a formal statistical interval.
 
+## Model Download
+
+The trained models are committed in `app/ml/artifacts/` and are also available as one archive on Google Drive: [a26-cs176-lstm-demand-model-v1.zip](https://drive.google.com/file/d/1TRRWCXo8gnHVKj4ggFqmGeEPpAuKLOPU/view?usp=sharing) (5 `.keras` models, one per seed, plus `model_metadata.json`).
+
+To use them outside the service, unzip the archive and load each seed model:
+
+```python
+from tensorflow import keras
+models = [keras.models.load_model(f"demand_model_seed{i}.keras") for i in range(1, 6)]
+```
+
+The service loads them from `app/ml/artifacts/` at startup, scales the last 6 months with the scaler stored in `model_metadata.json`, and averages the 5 predictions.
+
 ## Limitations
 
 - Most of the training data is dummy (see [Data](#data)); accuracy on the shop's real orders can only be measured once enough real months are recorded.
