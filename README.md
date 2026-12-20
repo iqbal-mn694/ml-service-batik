@@ -174,7 +174,7 @@ Response:
 
 ## Preprocessing
 
-Done in the training notebook ([Colab: `forecasting_lstm_gru.ipynb`](https://colab.research.google.com/drive/1krRPhiAGuXGtx7bh7oTEDVTNN-uI52QO?usp=sharing)), sections 4–8. At prediction time `app/ml/batik_demand_model.py` applies the same scaling, calendar features and windowing (see [How It Works](#how-it-works)).
+Done in the training notebook ([Colab: `forecasting_lstm_gru_v1.ipynb`](https://colab.research.google.com/drive/1H7nbbAVmsQsnkS2xC3RAQw7rTtRJbm_j?usp=sharing)), sections 4–7. At prediction time `app/ml/batik_demand_model.py` applies the same scaling, calendar features and windowing (see [How It Works](#how-it-works)).
 
 1. **Quality checks:** no missing values, no duplicate `(month, motif_name)` pairs, every quantity > 0, no missing months.
 2. **Cleaning:** motif names trimmed and title-cased, then pivoted to a month × motif table.
@@ -190,10 +190,10 @@ Same data, same split, same metrics. Forecasts are made recursively for 1–3 mo
 | Model | Validation MAE | Test MAE | Test MAE std (5 seeds) | Test RMSE |
 | --- | --- | --- | --- | --- |
 | Baseline: mean of the last 3 months | 55.87 | 19.59 | 0.00 | 32.96 |
-| **LSTM (16 units) + Dense(1)** | **23.88** | **11.88** | 1.70 | **15.88** |
-| GRU (16 units) + Dense(1) | 27.72 | 16.81 | 2.84 | 24.38 |
+| **LSTM (16 units) + Dense(1)** | **24.92** | **14.01** | 2.99 | **18.94** |
+| GRU (16 units) + Dense(1) | 28.97 | 17.91 | 2.59 | 26.45 |
 
-- **Chosen model: LSTM.** It has the lowest validation MAE, and on the test months it beats the baseline (MAE 11.88 vs. 19.59, about 39% lower) and GRU (16.81).
+- **Chosen model: LSTM.** It has the lowest validation MAE, and on the test months it beats the baseline (MAE 14.01 vs. 19.59, about 28% lower) and GRU (17.91).
 - **Training:** Adam (learning rate 0.01), MSE loss, batch size 16, up to 300 epochs with early stopping (patience 30, best weights restored). The final models are retrained on all 60 months with the best epoch count of each seed; the service averages the 5 seed models.
 - **Range:** `lower_bound` and `upper_bound` use the 80th percentile of the absolute error per motif and horizon on the validation and test months. It is a rough range, not a formal statistical interval.
 
