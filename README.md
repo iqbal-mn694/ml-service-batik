@@ -9,6 +9,12 @@ FastAPI ML service that forecasts monthly batik motif demand for the next three 
 ![uv](https://img.shields.io/badge/managed%20with-uv-6E56CF)
 ![Ruff](https://img.shields.io/badge/lint-ruff-D7FF64?logo=ruff&logoColor=000000)
 
+## Problem
+
+- **Users:** the admin of Galeri Batik Tasik Deden, who records orders and plans production. The owner reads the dashboard and its summary when deciding what to produce.
+- **Before this solution:** every order was written by hand in a book. Which motifs sell most and how many pieces next month might need depended on the admin's memory, so stock and dye were planned by guessing.
+- **What the model does:** it learns the monthly order quantity per motif and estimates the next 1–3 months with a lower and upper bound. The back-end shows the result as the forecast chart on the dashboard and passes it to the AI summary, so the admin can plan with a range instead of a guess.
+
 ## Features
 
 - Monthly demand forecast for the next 3 months for a single batik motif
@@ -160,6 +166,58 @@ Response:
 2. A `(6, 11)` window is built for every step: scaled demand, 6 calendar features (`month_sin`, `month_cos`, `ramadan_days`, `is_eid_month`, `months_to_eid`, `is_batik_day_month`), and 4 motif one-hot columns.
 3. Each of the 5 seed models forecasts recursively for 3 months; the 5 predictions are averaged per month.
 4. Forecasts are unscaled, expanded with the per-motif/per-horizon error margin into `lower_bound` and `upper_bound`, floored at `0`, and rounded to integers.
+
+## Data
+
+- **Dataset:** `batik_demand_240.csv`, prepared with the Data Science team: 240 rows = 60 months (December 2021 to November 2026) × 4 motifs (`Melati`, `Ondel`, `Sasiko`, `Truntum`), columns `month`, `motif_name`, `order_quantity`.
+- **Real vs. dummy:** only the June 2026 rows come from the shop's real order notes, and that month is an incomplete sample. The other 236 rows are dummy data made by the team based on the pattern of the real notes. The metrics below are therefore a pipeline test, not the accuracy on the shop's real sales.
+
+## Preprocessing
+
+Done in the training notebook ([Colab: `forecasting_lstm_gru.ipynb`](https://colab.research.google.com/drive/1krRPhiAGuXGtx7bh7oTEDVTNN-uI52QO?usp=sharing)), sections 4–8. At prediction time `app/ml/batik_demand_model.py` applies the same scaling, calendar features and windowing (see [How It Works](#how-it-works)).
+
+1. **Quality checks:** no missing values, no duplicate `(month, motif_name)` pairs, every quantity > 0, no missing months.
+2. **Cleaning:** motif names trimmed and title-cased, then pivoted to a month × motif table.
+3. **Calendar features**, known before the month starts so they are safe for forecasting: `month_sin`, `month_cos`, `ramadan_days`, `is_eid_month`, `months_to_eid`, `is_batik_day_month` (Hari Batik, 2 October).
+4. **Chronological split:** last 6 months = test, the 6 months before = validation, the rest = training. No shuffling.
+5. **Scaling:** min–max per motif, fitted on the training months only, so the validation and test months do not leak into the scaler.
+6. **Windowing:** 6 months of history → next month. Each step holds the scaled quantity of month *t*, the calendar features of month *t+1* and a one-hot motif column, giving an input of shape `(6, 11)`. One model is trained for all 4 motifs.
+
+## Model Comparison
+
+Same data, same split, same metrics. Forecasts are made recursively for 1–3 months ahead (walk-forward), as the service does. LSTM and GRU are averaged over 5 training seeds because results on a small dataset vary by seed. MAE and RMSE are in pieces (potong).
+
+| Model | Validation MAE | Test MAE | Test MAE std (5 seeds) | Test RMSE |
+| --- | --- | --- | --- | --- |
+| Baseline: mean of the last 3 months | 55.87 | 19.59 | 0.00 | 32.96 |
+| **LSTM (16 units) + Dense(1)** | **23.88** | **11.88** | 1.70 | **15.88** |
+| GRU (16 units) + Dense(1) | 27.72 | 16.81 | 2.84 | 24.38 |
+
+- **Chosen model: LSTM.** It has the lowest validation MAE, and on the test months it beats the baseline (MAE 11.88 vs. 19.59, about 39% lower) and GRU (16.81).
+- **Training:** Adam (learning rate 0.01), MSE loss, batch size 16, up to 300 epochs with early stopping (patience 30, best weights restored). The final models are retrained on all 60 months with the best epoch count of each seed; the service averages the 5 seed models.
+- **Range:** `lower_bound` and `upper_bound` use the 80th percentile of the absolute error per motif and horizon on the validation and test months. It is a rough range, not a formal statistical interval.
+
+## Limitations
+
+- Most of the training data is dummy (see [Data](#data)); accuracy on the shop's real orders can only be measured once enough real months are recorded.
+- Only the 4 trained motifs can be forecast. The back-end marks other motifs (for example `Kotak`, `Garis`) as unavailable and, for the total, adds the mean of their last 3 months as a simple estimate.
+- Ramadan and Idul Fitri dates are calendar estimates and should be checked against the government decree.
+
+## Generative AI Feature
+
+The dashboard summary ("Buat ringkasan") is a separate FastAPI service owned by the AI team: `POST /summary` at `https://a26-cs176-ai.vercel.app`, code in [`padiil/a26-cs176-deden-batik/ai-service`](https://github.com/padiil/a26-cs176-deden-batik/tree/main/ai-service). It sends the dashboard numbers and the forecasts from this service to Google Gemini (`gemini-3.1-flash-lite`) with a structured prompt and one few-shot example, checks that every number in the answer exists in the data, retries Gemini up to 3 times within 15 seconds, and falls back to a template summary built from the same numbers. Front-end never calls Gemini or this service directly; the back-end does.
+
+## Sources
+
+| Item | Used for | Source / licence |
+| --- | --- | --- |
+| Order notes of Galeri Batik Tasik Deden (June 2026) | Real rows of the dataset and the pattern of the dummy rows | Primary data from the shop, used with permission; not published |
+| Dummy rows of `batik_demand_240.csv` | Training and evaluation | Made by the team |
+| Calendar (Ramadan, Idul Fitri, Hari Batik) | Calendar features | National calendar, team estimate |
+| TensorFlow / Keras, NumPy, pandas, matplotlib | Model, training, notebook | Open source (Apache 2.0, BSD, PSF-based) |
+| FastAPI, pydantic-settings, Uvicorn | Serving | Open source (MIT, BSD) |
+| Modal | Hosting the API | Modal free credits |
+| Google Gemini API (`gemini-3.1-flash-lite`) | Summary wording (separate service) | Google AI Studio, free tier |
 
 ## Development
 
